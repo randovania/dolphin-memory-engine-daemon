@@ -62,16 +62,17 @@ void Session::processMemoryOperations(const RequestPacket& requestPacket) {
             bool operationSuccessful = false;
             const uint32_t baseAddress = requestPacket.addresses.at(op.addressIndex);
             uint32_t effectiveAddress = baseAddress;
+            bool addressValid = true;
             if (op.hasOffset) {
-                char memoryBuffer[4];
-                operationSuccessful = DolphinComm::DolphinAccessor::readFromRAM(
-                    Common::dolphinAddrToOffset(baseAddress,
-                                                DolphinComm::DolphinAccessor::isARAMAccessible()),
-                    memoryBuffer, 4, true);
-
-                const auto* offsetAddress = reinterpret_cast<uint32_t*>(memoryBuffer);
-                effectiveAddress = offsetAddress[0] + op.offset;
+                uint32_t pointer = 0;
+                addressValid = isValidConsoleRange(baseAddress, sizeof(pointer)) &&
+                               DolphinComm::DolphinAccessor::readFromRAM(
+                                   Common::dolphinAddrToOffset(baseAddress,
+                                                               DolphinComm::DolphinAccessor::isARAMAccessible()),
+                                   reinterpret_cast<char*>(&pointer), sizeof(pointer), true);
+                effectiveAddress = pointer + op.offset;
             }
+            addressValid = addressValid && isValidConsoleRange(effectiveAddress, op.byteCount);
 
             std::cout << "Using Address " << std::hex << effectiveAddress << std::endl;
 
@@ -80,14 +81,14 @@ void Session::processMemoryOperations(const RequestPacket& requestPacket) {
                 std::cout << "Got Dolphin Read Request" << std::endl;
                 const size_t oldSize = memoryOperationResponse.size();
                 memoryOperationResponse.resize(oldSize + op.byteCount);
-                operationSuccessful = DolphinComm::DolphinAccessor::readFromRAM(
+                operationSuccessful = addressValid && DolphinComm::DolphinAccessor::readFromRAM(
                     Common::dolphinAddrToOffset(effectiveAddress,
                                                 DolphinComm::DolphinAccessor::isARAMAccessible()),
                     memoryOperationResponse.data() + oldSize, op.byteCount, false);
 
             } else if (op.hasWrite) {
                 std::cout << "Got Dolphin Write Request" << std::endl;
-                operationSuccessful = DolphinComm::DolphinAccessor::writeToRAM(
+                operationSuccessful = addressValid && DolphinComm::DolphinAccessor::writeToRAM(
                     Common::dolphinAddrToOffset(effectiveAddress,
                                                 DolphinComm::DolphinAccessor::isARAMAccessible()),
                     reinterpret_cast<const char*>(op.writeBytes.data()), op.byteCount, false);
@@ -117,6 +118,15 @@ void Session::processMemoryOperations(const RequestPacket& requestPacket) {
     }
 
     writeMemoryOperationResponse(memoryOperationResponse.data(), memoryOperationResponse.size());
+}
+
+bool Session::isValidConsoleRange(const uint32_t start, const uint8_t size) {
+    if (!DolphinComm::DolphinAccessor::isValidConsoleAddress(start)) {
+        return false;
+    }
+    // Console memory regions are millions of bytes apart, so a range this short with both ends valid is
+    // entirely inside one region
+    return size == 0 || DolphinComm::DolphinAccessor::isValidConsoleAddress(start + size - 1);
 }
 
 
