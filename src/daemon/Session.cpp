@@ -192,34 +192,25 @@ MemoryOperation Session::parseMemoryOperation(const uint8_t* data) {
 }
 
 void Session::writeAPIInfoResponse() {
-    constexpr uint32_t apiVersion = boost::endian::native_to_big(API_VERSION);
-    constexpr uint32_t maxInput = boost::endian::native_to_big(MAX_INPUT_BYTES);
-    constexpr uint32_t maxOutput = boost::endian::native_to_big(MAX_OUTPUT_BYTES);
-    constexpr uint32_t maxAddresses = boost::endian::native_to_big(MAX_ABSOLUTE_ADDRESSES);
-    constexpr uint32_t ninFacadeMajorVersion = boost::endian::native_to_big(NIN_FACADE_MAJOR_VERSION);
-    constexpr uint32_t ninFacadeMinorVersion = boost::endian::native_to_big(NIN_FACADE_MINOR_VERSION);
-
-    auto writeBuffer = std::make_shared<std::array<char, 6 * sizeof(uint32_t)>>();
-    std::memcpy(writeBuffer.get()->data() + 0 * sizeof(uint32_t), &apiVersion, sizeof(uint32_t));
-    std::memcpy(writeBuffer.get()->data() + 1 * sizeof(uint32_t), &maxInput, sizeof(uint32_t));
-    std::memcpy(writeBuffer.get()->data() + 2 * sizeof(uint32_t), &maxOutput, sizeof(uint32_t));
-    std::memcpy(writeBuffer.get()->data() + 3 * sizeof(uint32_t), &maxAddresses, sizeof(uint32_t));
-    std::memcpy(writeBuffer.get()->data() + 4 * sizeof(uint32_t), &ninFacadeMajorVersion, sizeof(uint32_t));
-    std::memcpy(writeBuffer.get()->data() + 5 * sizeof(uint32_t), &ninFacadeMinorVersion, sizeof(uint32_t));
-
-
-    DolphinComm::DolphinAccessor::DolphinStatus dolphinStatus =
-    DolphinComm::DolphinAccessor::getStatus();
-    if (dolphinStatus != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
-        //If Dolphin isn't hooked into the daemon, close the connection
+    //If Dolphin isn't hooked into the daemon, close the connection
+    if (DolphinComm::DolphinAccessor::getStatus() != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
         return;
     }
+    
+    static constexpr std::array apiInfo = {
+        boost::endian::native_to_big(API_VERSION),
+        boost::endian::native_to_big(MAX_INPUT_BYTES),
+        boost::endian::native_to_big(MAX_OUTPUT_BYTES),
+        boost::endian::native_to_big(MAX_ABSOLUTE_ADDRESSES),
+        boost::endian::native_to_big(NIN_FACADE_MAJOR_VERSION),
+        boost::endian::native_to_big(NIN_FACADE_MINOR_VERSION),
+    };
 
     // Create self as a shared point to ensure that the session doesn't go out of scope before the buffer has been
     // processed
     auto self{shared_from_this()};
-    boost::asio::async_write(socket_, boost::asio::buffer(*writeBuffer, sizeof(*writeBuffer)),
-                             [this, writeBuffer, self](boost::system::error_code ec, std::size_t length) {
+    boost::asio::async_write(socket_, boost::asio::buffer(apiInfo),
+                             [this, self](boost::system::error_code ec, std::size_t) {
                                  std::cout << "Writing Data " << ec.message() << std::endl;
                                  if (!ec) {
                                      readRequest();
