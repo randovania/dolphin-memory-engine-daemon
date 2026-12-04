@@ -71,6 +71,10 @@ void Session::processMemoryOperations(const RequestPacket& requestPacket) {
                 break;
             }
 
+            if (op.addressIndex >= requestPacket.addresses.size()) {
+                break;
+            }
+
             bool operationSuccessful = false;
             const uint32_t baseAddress = requestPacket.addresses.at(op.addressIndex);
             uint32_t effectiveAddress = baseAddress;
