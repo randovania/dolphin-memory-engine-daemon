@@ -27,7 +27,9 @@ void Session::readRequest() {
             DolphinComm::DolphinAccessor::hook();
             const auto requestPacket = parseRequestPacket(readBuffer->data(), length);
 
-            if (!requestPacket) return;
+            if (!requestPacket) {
+                return;
+            }
 
             switch (requestPacket->type) {
                 case RequestPacket::RequestType::ApiInfo:
@@ -55,9 +57,23 @@ void Session::processMemoryOperations(const RequestPacket& requestPacket) {
         const uint8_t successBytesCount = 1 + (requestPacket.operationsCount - 1) / 8;
         std::vector<uint8_t> successBytes(successBytesCount, 0);
         memoryOperationResponse.resize(successBytesCount, 0);
-        uint8_t byteOffset = 0;
+        size_t byteOffset = 0;
         for (int i = 0; i < requestPacket.operationsCount; i++) {
-            const MemoryOperation op = parseMemoryOperation(&requestPacket.data[byteOffset]);
+            const auto parsed = parseMemoryOperation(requestPacket.data + byteOffset,
+                                                     MAX_INPUT_BYTES - byteOffset);
+            if (!parsed) {
+                break;
+            }
+            const MemoryOperation& op = *parsed;
+            byteOffset += op.encodedSize;
+
+            if (op.hasRead && memoryOperationResponse.size() + op.byteCount > MAX_OUTPUT_BYTES) {
+                break;
+            }
+
+            if (op.addressIndex >= requestPacket.addresses.size()) {
+                break;
+            }
 
             bool operationSuccessful = false;
             const uint32_t baseAddress = requestPacket.addresses.at(op.addressIndex);
@@ -96,15 +112,6 @@ void Session::processMemoryOperations(const RequestPacket& requestPacket) {
             if (operationSuccessful) {
                 successBytes[i / 8] |= (1 << (i % 8));
             }
-
-            // flags byte
-            byteOffset += 1;
-            // byteCount byte
-            if (!op.isWord)   byteOffset += 1;
-            // offset field
-            if (op.hasOffset) byteOffset += sizeof(int16_t);
-            // write payload
-            if (op.hasWrite)  byteOffset += op.byteCount;
         }
 
         std::memcpy(memoryOperationResponse.data(), successBytes.data(), successBytesCount);
@@ -134,8 +141,9 @@ std::optional<RequestPacket> Session::parseRequestPacket(const char* data, std::
     packet.keep_alive = data[offset++];
 
     const std::size_t addressBytes = packet.absolute_addresses_count * sizeof(uint32_t);
-    if (4 + addressBytes > length)
+    if (4 + addressBytes > length) {
         return std::nullopt;
+    }
 
     packet.addresses.resize(packet.absolute_addresses_count);
     for (uint8_t i = 0; i < packet.absolute_addresses_count; i++) {
@@ -151,10 +159,15 @@ std::optional<RequestPacket> Session::parseRequestPacket(const char* data, std::
     return packet;
 }
 
-MemoryOperation Session::parseMemoryOperation(const uint8_t* data) {
+std::optional<MemoryOperation> Session::parseMemoryOperation(const uint8_t* data, std::size_t available) {
     MemoryOperation op{};
-    uint8_t readOffset = 0;
+    std::size_t readOffset = 0;
+    // True if n more bytes can be read without running past the buffer
+    const auto hasBytesLeft = [&](std::size_t n) { return readOffset + n <= available; };
 
+    if (!hasBytesLeft(1)) {
+        return std::nullopt;
+    }
     op.hasRead = data[readOffset] & 0x80;
     op.hasWrite = data[readOffset] & 0x40;
     op.isWord = data[readOffset] & 0x20;
@@ -165,10 +178,16 @@ MemoryOperation Session::parseMemoryOperation(const uint8_t* data) {
     if (op.isWord) {
         op.byteCount = 4;
     } else {
+        if (!hasBytesLeft(1)) {
+            return std::nullopt;
+        }
         op.byteCount = data[readOffset++];
     }
 
     if (op.hasOffset) {
+        if (!hasBytesLeft(sizeof(int16_t))) {
+            return std::nullopt;
+        }
         int16_t bigEndianOffset;
         std::memcpy(&bigEndianOffset, &data[readOffset], sizeof(int16_t));
         op.offset = boost::endian::big_to_native(bigEndianOffset);
@@ -177,9 +196,15 @@ MemoryOperation Session::parseMemoryOperation(const uint8_t* data) {
     }
 
     if (op.hasWrite) {
+        if (!hasBytesLeft(op.byteCount)) {
+            return std::nullopt;
+        }
         const uint8_t* writeStart = &data[readOffset];
         op.writeBytes.assign(writeStart, writeStart + op.byteCount);
+        readOffset += op.byteCount;
     }
+
+    op.encodedSize = readOffset;
     return op;
 }
 
@@ -221,7 +246,8 @@ void Session::writeMemoryOperationResponse(const char* output, size_t length) {
     auto self{shared_from_this()};
 
     auto writeBuffer = std::make_shared<std::array<char, MAX_OUTPUT_BYTES>>();
-    std::memcpy(writeBuffer.get()->data(), output, sizeof(char) * length);
+    //Cap the output size so it never exceeds the MAX_OUTPUT_BYTES
+    std::memcpy(writeBuffer->data(), output, std::min(length, static_cast<size_t>(MAX_OUTPUT_BYTES)));
     boost::asio::async_write(
         socket_, boost::asio::buffer(*writeBuffer, sizeof(*writeBuffer)),
         [this, writeBuffer, self](boost::system::error_code ec, std::size_t bytesWritten) {
