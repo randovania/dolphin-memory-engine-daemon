@@ -37,6 +37,7 @@ struct MemoryOperation {
     uint8_t byteCount;
     int16_t offset;
     std::vector<uint8_t> writeBytes;
+    std::size_t encodedSize; // bytes this operation took up in RequestPacket::data
 };
 
 class Session : public std::enable_shared_from_this<Session> {
@@ -51,7 +52,7 @@ private:
     void processMemoryOperations(const RequestPacket& requestPacket);
 
     static std::optional<RequestPacket> parseRequestPacket(const char* data, std::size_t length);
-    static MemoryOperation parseMemoryOperation(const uint8_t* data);
+    static std::optional<MemoryOperation> parseMemoryOperation(const uint8_t* data, std::size_t available);
 
     void writeAPIInfoResponse();
 
