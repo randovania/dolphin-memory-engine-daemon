@@ -5,24 +5,28 @@
 #include <optional>
 #include <vector>
 
-constexpr uint32_t API_VERSION = 1;
-constexpr uint32_t MAX_INPUT_BYTES = 100;
-constexpr uint32_t MAX_ABSOLUTE_ADDRESSES = 8;
-constexpr uint32_t MAX_OUTPUT_BYTES = 100;
+constexpr uint32_t API_VERSION = 2;
+constexpr uint32_t MAX_INPUT_BYTES = 256;
+constexpr uint32_t MAX_ABSOLUTE_ADDRESSES = 16;
+constexpr uint32_t MAX_OUTPUT_BYTES = 256;
+// The current version of Nintendont that our protocol matches
+constexpr uint32_t NIN_FACADE_MAJOR_VERSION = 6;
+constexpr uint32_t NIN_FACADE_MINOR_VERSION = 505;
 
-// Wire layout: [type(1)] [operationsCount(1)] [absolute_addresses_count(1)] [keep_alive(1)]
+// Wire layout: [type(1)] [keep_alive(1)] [operationsCount(1)] [absolute_addresses_count(1)]
 //              [addresses(MAX_ABSOLUTE_ADDRESSES × 4)] [data(MAX_INPUT_BYTES)]
+// ApiInfo requests carry only the first two bytes: [type(1)] [keep_alive(1)]
 constexpr size_t REQUEST_PACKET_MAX_SIZE = 4 + MAX_ABSOLUTE_ADDRESSES * sizeof(uint32_t) + MAX_INPUT_BYTES;
 
 struct RequestPacket {
     enum class RequestType : uint8_t {
-        MemoryOperations,
-        ApiInfo
+        ApiInfo = 0,
+        MemoryOperations = 1
     };
     RequestType type;
+    uint8_t keep_alive;
     uint8_t operationsCount;
     uint8_t absolute_addresses_count;
-    uint8_t keep_alive;
     std::vector<uint32_t> addresses;
     uint8_t data[MAX_INPUT_BYTES];
 };

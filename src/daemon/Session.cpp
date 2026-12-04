@@ -121,7 +121,7 @@ void Session::processMemoryOperations(const RequestPacket& requestPacket) {
 
 
 std::optional<RequestPacket> Session::parseRequestPacket(const char* data, std::size_t length) {
-    if (length < 4) {
+    if (length < 2) {
         return std::nullopt;
     }
 
@@ -129,9 +129,17 @@ std::optional<RequestPacket> Session::parseRequestPacket(const char* data, std::
     std::size_t offset = 0;
 
     packet.type = static_cast<RequestPacket::RequestType>(data[offset++]);
+    packet.keep_alive = data[offset++];
+
+    if (packet.type == RequestPacket::RequestType::ApiInfo) {
+        return packet;
+    }
+
+    if (length < 4) {
+        return std::nullopt;
+    }
     packet.operationsCount = data[offset++];
     packet.absolute_addresses_count = data[offset++];
-    packet.keep_alive = data[offset++];
 
     const std::size_t addressBytes = packet.absolute_addresses_count * sizeof(uint32_t);
     if (4 + addressBytes > length)
@@ -188,12 +196,16 @@ void Session::writeAPIInfoResponse() {
     constexpr uint32_t maxInput = boost::endian::native_to_big(MAX_INPUT_BYTES);
     constexpr uint32_t maxOutput = boost::endian::native_to_big(MAX_OUTPUT_BYTES);
     constexpr uint32_t maxAddresses = boost::endian::native_to_big(MAX_ABSOLUTE_ADDRESSES);
+    constexpr uint32_t ninFacadeMajorVersion = boost::endian::native_to_big(NIN_FACADE_MAJOR_VERSION);
+    constexpr uint32_t ninFacadeMinorVersion = boost::endian::native_to_big(NIN_FACADE_MINOR_VERSION);
 
-    auto writeBuffer = std::make_shared<std::array<char, 4 * sizeof(uint32_t)>>();
+    auto writeBuffer = std::make_shared<std::array<char, 6 * sizeof(uint32_t)>>();
     std::memcpy(writeBuffer.get()->data() + 0 * sizeof(uint32_t), &apiVersion, sizeof(uint32_t));
     std::memcpy(writeBuffer.get()->data() + 1 * sizeof(uint32_t), &maxInput, sizeof(uint32_t));
     std::memcpy(writeBuffer.get()->data() + 2 * sizeof(uint32_t), &maxOutput, sizeof(uint32_t));
     std::memcpy(writeBuffer.get()->data() + 3 * sizeof(uint32_t), &maxAddresses, sizeof(uint32_t));
+    std::memcpy(writeBuffer.get()->data() + 4 * sizeof(uint32_t), &ninFacadeMajorVersion, sizeof(uint32_t));
+    std::memcpy(writeBuffer.get()->data() + 5 * sizeof(uint32_t), &ninFacadeMinorVersion, sizeof(uint32_t));
 
 
     DolphinComm::DolphinAccessor::DolphinStatus dolphinStatus =
