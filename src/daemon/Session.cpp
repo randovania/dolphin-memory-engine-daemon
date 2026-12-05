@@ -202,8 +202,8 @@ void Session::writeAPIInfoResponse() {
         boost::endian::native_to_big(MAX_INPUT_BYTES),
         boost::endian::native_to_big(MAX_OUTPUT_BYTES),
         boost::endian::native_to_big(MAX_ABSOLUTE_ADDRESSES),
-        boost::endian::native_to_big(NIN_FACADE_MAJOR_VERSION),
-        boost::endian::native_to_big(NIN_FACADE_MINOR_VERSION),
+        boost::endian::native_to_big(DMED_MAJOR_VERSION),
+        boost::endian::native_to_big(DMED_MINOR_VERSION),
     };
 
     // Create self as a shared point to ensure that the session doesn't go out of scope before the buffer has been

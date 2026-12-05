@@ -9,9 +9,8 @@ constexpr uint32_t API_VERSION = 2;
 constexpr uint32_t MAX_INPUT_BYTES = 256;
 constexpr uint32_t MAX_ABSOLUTE_ADDRESSES = 16;
 constexpr uint32_t MAX_OUTPUT_BYTES = 256;
-// The current version of Nintendont that our protocol matches
-constexpr uint32_t NIN_FACADE_MAJOR_VERSION = 6;
-constexpr uint32_t NIN_FACADE_MINOR_VERSION = 505;
+constexpr uint32_t DMED_MAJOR_VERSION = 0;
+constexpr uint32_t DMED_MINOR_VERSION = 2;
 
 // Wire layout: [type(1)] [keep_alive(1)] [operationsCount(1)] [absolute_addresses_count(1)]
 //              [addresses(MAX_ABSOLUTE_ADDRESSES × 4)] [data(MAX_INPUT_BYTES)]
