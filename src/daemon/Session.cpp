@@ -27,6 +27,11 @@ void Session::readRequest() {
                                                                   std::size_t length) {
         if (!error) {
             DolphinComm::DolphinAccessor::hook();
+            // Every request needs Dolphin hooked; returning without calling readRequest() again closes the connection
+            if (DolphinComm::DolphinAccessor::getStatus() != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
+                return;
+            }
+
             const auto requestPacket = parseRequestPacket(readBuffer->data(), length);
 
             if (!requestPacket) return;
@@ -62,75 +67,64 @@ void Session::readRequest() {
 
 void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOperation) {
     std::vector<char> memoryOperationResponse;
-    DolphinComm::DolphinAccessor::DolphinStatus currentDolphinStatus =
-        DolphinComm::DolphinAccessor::getStatus();
 
-    if (currentDolphinStatus == DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
+    const uint8_t successBytesCount = 1 + (bulkMemoryOperation.operationsCount - 1) / 8;
+    std::vector<uint8_t> successBytes(successBytesCount, 0);
+    memoryOperationResponse.resize(successBytesCount, 0);
+    uint8_t byteOffset = 0;
+    for (int i = 0; i < bulkMemoryOperation.operationsCount; i++) {
+        const MemoryOperation op = parseMemoryOperation(&bulkMemoryOperation.data[byteOffset]);
 
-        const uint8_t successBytesCount = 1 + (bulkMemoryOperation.operationsCount - 1) / 8;
-        std::vector<uint8_t> successBytes(successBytesCount, 0);
-        memoryOperationResponse.resize(successBytesCount, 0);
-        uint8_t byteOffset = 0;
-        for (int i = 0; i < bulkMemoryOperation.operationsCount; i++) {
-            const MemoryOperation op = parseMemoryOperation(&bulkMemoryOperation.data[byteOffset]);
+        bool operationSuccessful = false;
+        const uint32_t baseAddress = bulkMemoryOperation.addresses.at(op.addressIndex);
+        uint32_t effectiveAddress = baseAddress;
+        bool addressValid = true;
+        if (op.hasOffset) {
+            uint32_t pointer = 0;
+            addressValid = isValidConsoleRange(baseAddress, sizeof(pointer)) &&
+                           DolphinComm::DolphinAccessor::readFromRAM(
+                               Common::dolphinAddrToOffset(baseAddress,
+                                                           DolphinComm::DolphinAccessor::isARAMAccessible()),
+                               reinterpret_cast<char*>(&pointer), sizeof(pointer), true);
+            effectiveAddress = pointer + op.offset;
+        }
+        addressValid = addressValid && isValidConsoleRange(effectiveAddress, op.byteCount);
 
-            bool operationSuccessful = false;
-            const uint32_t baseAddress = bulkMemoryOperation.addresses.at(op.addressIndex);
-            uint32_t effectiveAddress = baseAddress;
-            bool addressValid = true;
-            if (op.hasOffset) {
-                uint32_t pointer = 0;
-                addressValid = isValidConsoleRange(baseAddress, sizeof(pointer)) &&
-                               DolphinComm::DolphinAccessor::readFromRAM(
-                                   Common::dolphinAddrToOffset(baseAddress,
-                                                               DolphinComm::DolphinAccessor::isARAMAccessible()),
-                                   reinterpret_cast<char*>(&pointer), sizeof(pointer), true);
-                effectiveAddress = pointer + op.offset;
-            }
-            addressValid = addressValid && isValidConsoleRange(effectiveAddress, op.byteCount);
-
-            std::cout << "Using Address " << std::hex << effectiveAddress << std::endl;
+        std::cout << "Using Address " << std::hex << effectiveAddress << std::endl;
 
 
-            if (op.hasRead) {
-                std::cout << "Got Dolphin Read Request" << std::endl;
-                const size_t oldSize = memoryOperationResponse.size();
-                memoryOperationResponse.resize(oldSize + op.byteCount);
-                operationSuccessful = addressValid && DolphinComm::DolphinAccessor::readFromRAM(
-                    Common::dolphinAddrToOffset(effectiveAddress,
-                                                DolphinComm::DolphinAccessor::isARAMAccessible()),
-                    memoryOperationResponse.data() + oldSize, op.byteCount, false);
+        if (op.hasRead) {
+            std::cout << "Got Dolphin Read Request" << std::endl;
+            const size_t oldSize = memoryOperationResponse.size();
+            memoryOperationResponse.resize(oldSize + op.byteCount);
+            operationSuccessful = addressValid && DolphinComm::DolphinAccessor::readFromRAM(
+                Common::dolphinAddrToOffset(effectiveAddress,
+                                            DolphinComm::DolphinAccessor::isARAMAccessible()),
+                memoryOperationResponse.data() + oldSize, op.byteCount, false);
 
-            } else if (op.hasWrite) {
-                std::cout << "Got Dolphin Write Request" << std::endl;
-                operationSuccessful = addressValid && DolphinComm::DolphinAccessor::writeToRAM(
-                    Common::dolphinAddrToOffset(effectiveAddress,
-                                                DolphinComm::DolphinAccessor::isARAMAccessible()),
-                    reinterpret_cast<const char*>(op.writeBytes.data()), op.byteCount, false);
-            }
-
-            if (operationSuccessful) {
-                successBytes[i / 8] |= (1 << (i % 8));
-            }
-
-            // flags byte
-            byteOffset += 1;
-            // byteCount byte
-            if (!op.isWord)   byteOffset += 1;
-            // offset field
-            if (op.hasOffset) byteOffset += sizeof(int16_t);
-            // write payload
-            if (op.hasWrite)  byteOffset += op.byteCount;
+        } else if (op.hasWrite) {
+            std::cout << "Got Dolphin Write Request" << std::endl;
+            operationSuccessful = addressValid && DolphinComm::DolphinAccessor::writeToRAM(
+                Common::dolphinAddrToOffset(effectiveAddress,
+                                            DolphinComm::DolphinAccessor::isARAMAccessible()),
+                reinterpret_cast<const char*>(op.writeBytes.data()), op.byteCount, false);
         }
 
-        std::memcpy(memoryOperationResponse.data(), successBytes.data(), successBytesCount);
+        if (operationSuccessful) {
+            successBytes[i / 8] |= (1 << (i % 8));
+        }
+
+        // flags byte
+        byteOffset += 1;
+        // byteCount byte
+        if (!op.isWord)   byteOffset += 1;
+        // offset field
+        if (op.hasOffset) byteOffset += sizeof(int16_t);
+        // write payload
+        if (op.hasWrite)  byteOffset += op.byteCount;
     }
 
-    currentDolphinStatus = DolphinComm::DolphinAccessor::getStatus();
-    //If Dolphin isn't hooked into the daemon, close the connection
-    if (currentDolphinStatus != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
-        return;
-    }
+    std::memcpy(memoryOperationResponse.data(), successBytes.data(), successBytesCount);
 
     writeOperationResponse(std::move(memoryOperationResponse));
 }
@@ -297,11 +291,6 @@ MemoryOperation Session::parseMemoryOperation(const uint8_t* data) {
 }
 
 void Session::writeAPIInfoResponse() {
-    //If Dolphin isn't hooked into the daemon, close the connection
-    if (DolphinComm::DolphinAccessor::getStatus() != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
-        return;
-    }
-    
     static constexpr std::array apiInfo = {
         boost::endian::native_to_big(API_VERSION),
         boost::endian::native_to_big(MAX_INPUT_BYTES),
@@ -334,7 +323,7 @@ void Session::writeOperationResponse(std::vector<char> response) {
         socket_, boost::asio::buffer(*writeBuffer),
         [this, writeBuffer, self](boost::system::error_code ec, std::size_t bytesWritten) {
             std::cout << "Writing Data " << ec.message() << std::endl;
-            // Only listen for more if there was no error and dolphin is hooked
+            // Only listen for more if there was no error
             if (!ec) {
                 readRequest();
             }
