@@ -55,6 +55,7 @@ private:
 
     static std::optional<RequestPacket> parseRequestPacket(const char* data, std::size_t length);
     static MemoryOperation parseMemoryOperation(const uint8_t* data);
+    static bool isValidConsoleRange(uint32_t start, uint8_t size);
 
     void writeAPIInfoResponse();
 
