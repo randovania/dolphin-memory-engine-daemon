@@ -139,46 +139,41 @@ bool Session::isValidConsoleRange(const uint32_t start, const uint8_t size) {
 }
 
 void Session::processReadArrayOperation(const ReadArrayOperation& readArrayOperation) {
-    std::vector<char> readArrayOperationResponse {0};
-    uint32_t address = readArrayOperation.address;
-    uint16_t size = readArrayOperation.size;
+    // Converting to size_t since that's what the consumers expect and prevents integer promotion
+    const size_t size = readArrayOperation.size;
+    // One status byte followed by count reads of size bytes each
+    const size_t responseSize = 1 + readArrayOperation.count * size;
 
-    uint32_t effectiveAddress = address;
-    bool operationSuccessful = true;
+    // A failure writes exactly '0'
+    const auto writeFailureResponse = [this] { writeOperationResponse(std::vector<char>{0}); };
 
-    for (int i = 0; i  < readArrayOperation.count; i++) {
+    if (responseSize > MAX_OUTPUT_BYTES) {
+        writeFailureResponse();
+        return;
+    }
 
-        const size_t oldSize = readArrayOperationResponse.size();
-        const size_t newSize = oldSize + size;
+    // A success writes '1' followed by the results
+    std::vector<char> readArrayOperationResponse(responseSize);
+    readArrayOperationResponse[0] = 1;
 
-
-        if (newSize > MAX_OUTPUT_BYTES) {
-            operationSuccessful = false;
-            break;
-        }
-
-        readArrayOperationResponse.resize(newSize);
-
-        operationSuccessful = isValidConsoleRange(effectiveAddress, readArrayOperation.size) &&
+    uint32_t effectiveAddress = readArrayOperation.address;
+    char* writePosition = readArrayOperationResponse.data() + 1;
+    for (int i = 0; i < readArrayOperation.count; i++) {
+        const bool readSuccessful = isValidConsoleRange(effectiveAddress, size) &&
             DolphinComm::DolphinAccessor::readFromRAM(
             Common::dolphinAddrToOffset(effectiveAddress,
                                         DolphinComm::DolphinAccessor::isARAMAccessible()),
-            readArrayOperationResponse.data() + oldSize, size, false);
+            writePosition, size, false);
 
-        if (!operationSuccessful) {
-            break;
+        if (!readSuccessful) {
+            writeFailureResponse();
+            return;
         }
 
         effectiveAddress += readArrayOperation.stride;
+        writePosition += size;
     }
 
-    readArrayOperationResponse[0] = operationSuccessful;
-
-    //If there was a failure, we write exactly '0', otherwise we write '1' plus the results
-    if (!operationSuccessful) {
-        // Drop any data read before the failure, keeping only the status byte
-        readArrayOperationResponse.erase(readArrayOperationResponse.begin() + 1, readArrayOperationResponse.end());
-    }
     writeOperationResponse(std::move(readArrayOperationResponse));
 }
 
