@@ -32,7 +32,31 @@ cd dolphin-memory-engine-daemon-<version>-linux
 sudo ./install.sh
 ```
 
-The install script must be run as root as it installs files to `/usr/bin` and `/lib/systemd/system`. It will start the daemon immediately and prompt you to enable it on boot.
+The install script must be run as root as it installs files to `/opt/dolphin-memory-engine-daemon` and `/etc/systemd/system`. It will start the daemon immediately and prompt you to enable it on boot.
+
+## Uninstallation
+
+### Debian / Ubuntu (.deb)
+
+```bash
+sudo apt remove dolphin-memory-engine-daemon
+```
+
+### Fedora / RHEL / Rocky Linux (.rpm)
+
+```bash
+sudo rpm -e dolphin-memory-engine-daemon
+```
+
+### Other Linux (.tar.gz)
+
+From the extracted directory, run the uninstall script:
+
+```bash
+sudo ./uninstall.sh
+```
+
+This stops and disables the daemon, then removes the files that `install.sh` installed.
 
 ## Running
 
