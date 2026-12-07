@@ -129,12 +129,12 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
     writeOperationResponse(std::move(memoryOperationResponse));
 }
 
-bool Session::isValidConsoleRange(const uint32_t start, const uint8_t size) {
+bool Session::isValidConsoleRange(const uint32_t start, const size_t size) {
     if (!DolphinComm::DolphinAccessor::isValidConsoleAddress(start)) {
         return false;
     }
-    // Console memory regions are millions of bytes apart, so a range this short with both ends valid is
-    // entirely inside one region
+    // Console memory regions are at least 16 MB apart, so a range shorter than that with both ends valid is
+    // entirely inside one region. Callers pass at most a uint16_t size
     return size == 0 || DolphinComm::DolphinAccessor::isValidConsoleAddress(start + size - 1);
 }
 
