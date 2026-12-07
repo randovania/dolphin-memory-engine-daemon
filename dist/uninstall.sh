@@ -16,9 +16,12 @@ LEGACY_BINARY=/usr/bin/dolphin_memory_engine_daemon
 LEGACY_UNIT_FILE=/lib/systemd/system/$SERVICE.service
 
 installed_by_package() {
-    if command -v dpkg-query >/dev/null &&
-        dpkg-query -W -f='${Status}' "$SERVICE" 2>/dev/null | grep -q 'ok installed'; then
-        return 0
+    if command -v dpkg-query >/dev/null; then
+        # Every other state can have the package's files on disk, such as unpacked but not configured
+        case "$(dpkg-query -W -f='${db:Status-Status}' "$SERVICE" 2>/dev/null)" in
+            ''|not-installed|config-files) ;;
+            *) return 0 ;;
+        esac
     fi
     command -v rpm >/dev/null && rpm -q "$SERVICE" >/dev/null 2>&1
 }

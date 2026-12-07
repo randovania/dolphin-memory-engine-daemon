@@ -10,21 +10,32 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICE=dolphin-memory-engine-daemon
 INSTALL_DIR=/opt/$SERVICE
 
-# Where v0.1.0's install.sh put the daemon. The .deb/.rpm also install there, so these are
-# left alone when the daemon was installed from a package.
+# Where v0.1.0's install.sh put the daemon. The .deb/.rpm also install there, which is why this
+# script refuses to run alongside a package.
 LEGACY_BINARY=/usr/bin/dolphin_memory_engine_daemon
 LEGACY_UNIT_FILE=/lib/systemd/system/$SERVICE.service
 
 installed_by_package() {
-    if command -v dpkg-query >/dev/null &&
-        dpkg-query -W -f='${Status}' "$SERVICE" 2>/dev/null | grep -q 'ok installed'; then
-        return 0
+    if command -v dpkg-query >/dev/null; then
+        # Every other state can have the package's files on disk, such as unpacked but not configured
+        case "$(dpkg-query -W -f='${db:Status-Status}' "$SERVICE" 2>/dev/null)" in
+            ''|not-installed|config-files) ;;
+            *) return 0 ;;
+        esac
     fi
     command -v rpm >/dev/null && rpm -q "$SERVICE" >/dev/null 2>&1
 }
 
+# Both installs share one service name, and this script's unit in /etc/systemd/system would
+# override the package's, so package updates would silently stop applying.
+if installed_by_package; then
+    echo "$SERVICE is already installed from a .deb or .rpm package."
+    echo "Remove it first (sudo apt remove $SERVICE, or sudo dnf remove $SERVICE), then run this again."
+    exit 1
+fi
+
 # Upgrading from v0.1.0: remove its copy so it isn't left behind once this one is installed.
-if { [ -f "$LEGACY_UNIT_FILE" ] || [ -f "$LEGACY_BINARY" ]; } && ! installed_by_package; then
+if [ -f "$LEGACY_UNIT_FILE" ] || [ -f "$LEGACY_BINARY" ]; then
     echo "Removing the copy installed by v0.1.0 from /usr/bin and /lib/systemd/system."
     if [ -f "$LEGACY_UNIT_FILE" ]; then
         systemctl disable --now "$SERVICE"
