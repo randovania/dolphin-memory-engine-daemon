@@ -130,7 +130,7 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
         }
 
         Log::debug("  Operation ", i, ": ",
-                   Log::OperationSummary{op, baseAddress, effectiveAddress, operationSuccessful});
+                   Log::OperationSummary{op, baseAddress, effectiveAddress, addressValid, operationSuccessful});
 
         // flags byte
         byteOffset += 1;

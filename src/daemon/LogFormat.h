@@ -18,11 +18,13 @@ namespace Log {
 
     // Streams like Randovania's MemoryOperation.__str__, e.g. "At *0x80001234 +0010, read 4 bytes", so a line can be
     // matched against the same operation in Randovania's log. Adds what only the daemon knows: where a pointer
-    // resolved to, and whether the operation failed
+    // resolved to, and why the operation failed
     struct OperationSummary {
         const MemoryOperation& op;
         uint32_t baseAddress;
         uint32_t effectiveAddress;
+        // False if the address, or for a pointer the pointer itself, can't be used
+        bool addressValid;
         bool successful;
     };
 

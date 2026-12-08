@@ -41,8 +41,17 @@ namespace Log {
         if (op.hasOffset) {
             out << " (resolved to " << Address{summary.effectiveAddress} << ")";
         }
+        // Checked in this order so the most direct cause is reported
         if (!summary.successful) {
-            out << " - failed";
+            out << " - failed: ";
+            if (!op.hasRead && !op.hasWrite) {
+                out << "no read or write requested";
+            } else if (!summary.addressValid) {
+                out << "invalid address";
+            } else {
+                // A request with both flags only reads
+                out << "Dolphin " << (op.hasRead ? "read" : "write") << " failed";
+            }
         }
         return out;
     }
