@@ -54,6 +54,7 @@ struct MemoryOperation {
     uint8_t byteCount;
     int16_t offset;
     std::vector<uint8_t> writeBytes;
+    std::size_t encodedSize; // bytes this operation took up in BulkMemoryOperation::data
 };
 
 struct ReadArrayOperation {
@@ -80,7 +81,7 @@ private:
     static std::optional<BulkMemoryOperation> parseBulkMemoryOperation(const uint8_t *data, size_t length);
     static std::optional<ReadArrayOperation> parseReadArrayOperation(const uint8_t *data, size_t length);
 
-    static MemoryOperation parseMemoryOperation(const uint8_t* data);
+    static std::optional<MemoryOperation> parseMemoryOperation(const uint8_t* data, std::size_t available);
     static bool isValidConsoleRange(uint32_t start, size_t size);
 
     void writeAPIInfoResponse();

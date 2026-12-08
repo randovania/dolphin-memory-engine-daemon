@@ -34,7 +34,9 @@ void Session::readRequest() {
 
             const auto requestPacket = parseRequestPacket(readBuffer->data(), length);
 
-            if (!requestPacket) return;
+            if (!requestPacket) {
+                return;
+            }
 
             switch (requestPacket->type) {
                 case RequestPacket::RequestType::ApiInfo:
@@ -71,9 +73,25 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
     const uint8_t successBytesCount = 1 + (bulkMemoryOperation.operationsCount - 1) / 8;
     std::vector<uint8_t> successBytes(successBytesCount, 0);
     memoryOperationResponse.resize(successBytesCount, 0);
-    uint8_t byteOffset = 0;
+    size_t byteOffset = 0;
     for (int i = 0; i < bulkMemoryOperation.operationsCount; i++) {
-        const MemoryOperation op = parseMemoryOperation(&bulkMemoryOperation.data[byteOffset]);
+        const auto parsed = parseMemoryOperation(bulkMemoryOperation.data + byteOffset,
+                                                 MAX_INPUT_BYTES - byteOffset);
+        if (!parsed) {
+            break;
+        }
+        const MemoryOperation& op = *parsed;
+        byteOffset += op.encodedSize;
+
+        // A response that would exceed MAX_OUTPUT_BYTES sends an empty response instead
+        if (op.hasRead && memoryOperationResponse.size() + op.byteCount > MAX_OUTPUT_BYTES) {
+            writeOperationResponse(std::vector<char>{});
+            return;
+        }
+
+        if (op.addressIndex >= bulkMemoryOperation.addresses.size()) {
+            break;
+        }
 
         bool operationSuccessful = false;
         const uint32_t baseAddress = bulkMemoryOperation.addresses.at(op.addressIndex);
@@ -113,15 +131,6 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
         if (operationSuccessful) {
             successBytes[i / 8] |= (1 << (i % 8));
         }
-
-        // flags byte
-        byteOffset += 1;
-        // byteCount byte
-        if (!op.isWord)   byteOffset += 1;
-        // offset field
-        if (op.hasOffset) byteOffset += sizeof(int16_t);
-        // write payload
-        if (op.hasWrite)  byteOffset += op.byteCount;
     }
 
     std::memcpy(memoryOperationResponse.data(), successBytes.data(), successBytesCount);
@@ -206,8 +215,9 @@ std::optional<BulkMemoryOperation> Session::parseBulkMemoryOperation(const uint8
     bulkMemoryOperation.absolute_addresses_count = data[offset++];
 
     const std::size_t addressBytes = bulkMemoryOperation.absolute_addresses_count * sizeof(uint32_t);
-    if (2 + addressBytes > length)
+    if (2 + addressBytes > length) {
         return std::nullopt;
+    }
 
     bulkMemoryOperation.addresses.resize(bulkMemoryOperation.absolute_addresses_count);
     for (uint8_t i = 0; i < bulkMemoryOperation.absolute_addresses_count; i++) {
@@ -253,10 +263,15 @@ std::optional<ReadArrayOperation> Session::parseReadArrayOperation(const uint8_t
     return readArrayOperation;
 }
 
-MemoryOperation Session::parseMemoryOperation(const uint8_t* data) {
+std::optional<MemoryOperation> Session::parseMemoryOperation(const uint8_t* data, std::size_t available) {
     MemoryOperation op{};
-    uint8_t readOffset = 0;
+    std::size_t readOffset = 0;
+    // True if n more bytes can be read without running past the buffer
+    const auto hasBytesLeft = [&](std::size_t n) { return readOffset + n <= available; };
 
+    if (!hasBytesLeft(1)) {
+        return std::nullopt;
+    }
     op.hasRead = data[readOffset] & 0x80;
     op.hasWrite = data[readOffset] & 0x40;
     op.isWord = data[readOffset] & 0x20;
@@ -267,10 +282,16 @@ MemoryOperation Session::parseMemoryOperation(const uint8_t* data) {
     if (op.isWord) {
         op.byteCount = 4;
     } else {
+        if (!hasBytesLeft(1)) {
+            return std::nullopt;
+        }
         op.byteCount = data[readOffset++];
     }
 
     if (op.hasOffset) {
+        if (!hasBytesLeft(sizeof(int16_t))) {
+            return std::nullopt;
+        }
         int16_t bigEndianOffset;
         std::memcpy(&bigEndianOffset, &data[readOffset], sizeof(int16_t));
         op.offset = boost::endian::big_to_native(bigEndianOffset);
@@ -279,9 +300,15 @@ MemoryOperation Session::parseMemoryOperation(const uint8_t* data) {
     }
 
     if (op.hasWrite) {
+        if (!hasBytesLeft(op.byteCount)) {
+            return std::nullopt;
+        }
         const uint8_t* writeStart = &data[readOffset];
         op.writeBytes.assign(writeStart, writeStart + op.byteCount);
+        readOffset += op.byteCount;
     }
+
+    op.encodedSize = readOffset;
     return op;
 }
 
