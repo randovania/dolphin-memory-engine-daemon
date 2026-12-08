@@ -25,8 +25,8 @@ jobs:
       - name: Get version
         id: version
         run: |
-          VERSION=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          VERSION=$(git describe --tags --abbrev=0 2>/dev/null || echo "0.0.0")
+          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DPACKAGE_VERSION=${{ steps.version.outputs.version }}
@@ -44,9 +44,13 @@ jobs:
           STAGING="dolphin-memory-engine-daemon-${VERSION}-linux"
           mkdir -p "$STAGING"
           cp build/dolphin_memory_engine_daemon "$STAGING/"
-          cp dist/dolphin-memory-engine-daemon.service "$STAGING/"
-          cp dist/install.sh "$STAGING/"
-          chmod +x "$STAGING/install.sh"
+          # install.sh puts the binary in /opt, not the /usr/bin the deb/rpm unit points at.
+          # The grep fails the build if the rewrite didn't take.
+          EXEC_START="ExecStart=/opt/dolphin-memory-engine-daemon/dolphin_memory_engine_daemon"
+          sed "s#^ExecStart=.*#${EXEC_START}#" dist/dolphin-memory-engine-daemon.service > "$STAGING/dolphin-memory-engine-daemon.service"
+          grep -qx "$EXEC_START" "$STAGING/dolphin-memory-engine-daemon.service"
+          cp dist/install.sh dist/uninstall.sh "$STAGING/"
+          chmod +x "$STAGING/install.sh" "$STAGING/uninstall.sh"
           tar czf "build/${STAGING}.tar.gz" "$STAGING"
 
       - name: Upload packages
@@ -62,18 +66,19 @@ jobs:
     container: rockylinux:9
 
     steps:
+      - name: Install dependencies
+        run: dnf install -y cmake boost-devel libcap-devel gcc-c++ make rpm-build git
+
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - name: Install dependencies
-        run: dnf install -y cmake boost-devel libcap-devel gcc-c++ make rpm-build git
-
       - name: Get version
         id: version
         run: |
-          VERSION=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          VERSION=$(git describe --tags --abbrev=0 2>/dev/null || echo "0.0.0")
+          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DPACKAGE_VERSION=${{ steps.version.outputs.version }}

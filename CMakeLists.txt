@@ -1,9 +1,11 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.23)
 project(dolphin_memory_engine_daemon)
 
 set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Boost REQUIRED)
+find_package(Boost REQUIRED CONFIG)
+find_library(LIBCAP_LIBRARY cap REQUIRED)
 
 add_executable(dolphin_memory_engine_daemon
         src/daemon/main.cpp
@@ -13,36 +15,12 @@ add_executable(dolphin_memory_engine_daemon
         src/daemon/Session.h
 )
 
-target_include_directories(dolphin_memory_engine_daemon PRIVATE Boost::headers)
 target_link_libraries(dolphin_memory_engine_daemon PRIVATE Boost::headers)
-
-include(CheckCXXSourceCompiles)
-
-# CMAKE_REQUIRED_INCLUDES is used by CheckCXXSourceCompiles
-set(CMAKE_REQUIRED_INCLUDES ${Boost_INCLUDE_DIRS})
-
-message(STATUS "Checking if boost supports local sockets")
-
-check_cxx_source_compiles("
-    #include <boost/asio/detail/config.hpp>
-
-    int main() {
-        #ifndef BOOST_ASIO_HAS_LOCAL_SOCKETS
-        #error \"BOOST_ASIO_HAS_LOCAL_SOCKETS not defined\"
-        #endif
-        return 0;
-    }
-" BOOST_ASIO_HAS_LOCAL_SOCKETS)
-
-if(BOOST_ASIO_HAS_LOCAL_SOCKETS)
-    message(STATUS "Checking if boost supports local sockets - success")
-else()
-    message(FATAL_ERROR "This projects requires boost to support local sockets")
-endif()
+target_compile_options(dolphin_memory_engine_daemon PRIVATE -Wall -Wextra)
 
 add_subdirectory(external/dolphin-memory-engine/Source)
 
-target_link_libraries(dolphin_memory_engine_daemon PRIVATE dolphin-memory-engine cap)
+target_link_libraries(dolphin_memory_engine_daemon PRIVATE dolphin-memory-engine ${LIBCAP_LIBRARY})
 
 include(GNUInstallDirs)
 

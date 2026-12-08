@@ -2,6 +2,8 @@
 
 #include <boost/asio/write.hpp>
 #include <boost/endian/conversion.hpp>
+#include <array>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -25,6 +27,11 @@ void Session::readRequest() {
                                                                   std::size_t length) {
         if (!error) {
             DolphinComm::DolphinAccessor::hook();
+            // Every request needs Dolphin hooked; returning without calling readRequest() again closes the connection
+            if (DolphinComm::DolphinAccessor::getStatus() != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
+                return;
+            }
+
             const auto requestPacket = parseRequestPacket(readBuffer->data(), length);
 
             if (!requestPacket) {
@@ -35,9 +42,22 @@ void Session::readRequest() {
                 case RequestPacket::RequestType::ApiInfo:
                     writeAPIInfoResponse();
                     break;
-                case RequestPacket::RequestType::MemoryOperations:
-                    processMemoryOperations(*requestPacket);
+                case RequestPacket::RequestType::MemoryOperations: {
+                    const auto bulkMemoryOperation = parseBulkMemoryOperation(requestPacket->data, length - 2);
+
+                    if (!bulkMemoryOperation) return;
+
+                    processMemoryOperations(*bulkMemoryOperation);
                     break;
+                }
+                case RequestPacket::RequestType::ReadArrayOperation: {
+                    const auto readArrayOperation = parseReadArrayOperation(requestPacket->data, length - 2);
+
+                    if (!readArrayOperation) return;
+
+                    processReadArrayOperation(*readArrayOperation);
+                    break;
+                }
                 default:
                     break;
             }
@@ -47,88 +67,125 @@ void Session::readRequest() {
     });
 }
 
-void Session::processMemoryOperations(const RequestPacket& requestPacket) {
+void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOperation) {
     std::vector<char> memoryOperationResponse;
-    DolphinComm::DolphinAccessor::DolphinStatus currentDolphinStatus =
-        DolphinComm::DolphinAccessor::getStatus();
 
-    if (currentDolphinStatus == DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
+    const uint8_t successBytesCount = 1 + (bulkMemoryOperation.operationsCount - 1) / 8;
+    std::vector<uint8_t> successBytes(successBytesCount, 0);
+    memoryOperationResponse.resize(successBytesCount, 0);
+    size_t byteOffset = 0;
+    for (int i = 0; i < bulkMemoryOperation.operationsCount; i++) {
+        const auto parsed = parseMemoryOperation(bulkMemoryOperation.data + byteOffset,
+                                                 MAX_INPUT_BYTES - byteOffset);
+        if (!parsed) {
+            break;
+        }
+        const MemoryOperation& op = *parsed;
+        byteOffset += op.encodedSize;
 
-        const uint8_t successBytesCount = 1 + (requestPacket.operationsCount - 1) / 8;
-        std::vector<uint8_t> successBytes(successBytesCount, 0);
-        memoryOperationResponse.resize(successBytesCount, 0);
-        size_t byteOffset = 0;
-        for (int i = 0; i < requestPacket.operationsCount; i++) {
-            const auto parsed = parseMemoryOperation(requestPacket.data + byteOffset,
-                                                     MAX_INPUT_BYTES - byteOffset);
-            if (!parsed) {
-                break;
-            }
-            const MemoryOperation& op = *parsed;
-            byteOffset += op.encodedSize;
-
-            if (op.hasRead && memoryOperationResponse.size() + op.byteCount > MAX_OUTPUT_BYTES) {
-                break;
-            }
-
-            if (op.addressIndex >= requestPacket.addresses.size()) {
-                break;
-            }
-
-            bool operationSuccessful = false;
-            const uint32_t baseAddress = requestPacket.addresses.at(op.addressIndex);
-            uint32_t effectiveAddress = baseAddress;
-            if (op.hasOffset) {
-                char memoryBuffer[4];
-                operationSuccessful = DolphinComm::DolphinAccessor::readFromRAM(
-                    Common::dolphinAddrToOffset(baseAddress,
-                                                DolphinComm::DolphinAccessor::isARAMAccessible()),
-                    memoryBuffer, 4, true);
-
-                const auto* offsetAddress = reinterpret_cast<uint32_t*>(memoryBuffer);
-                effectiveAddress = offsetAddress[0] + op.offset;
-            }
-
-            std::cout << "Using Address " << std::hex << effectiveAddress << std::endl;
-
-
-            if (op.hasRead) {
-                std::cout << "Got Dolphin Read Request" << std::endl;
-                const size_t oldSize = memoryOperationResponse.size();
-                memoryOperationResponse.resize(oldSize + op.byteCount);
-                operationSuccessful = DolphinComm::DolphinAccessor::readFromRAM(
-                    Common::dolphinAddrToOffset(effectiveAddress,
-                                                DolphinComm::DolphinAccessor::isARAMAccessible()),
-                    memoryOperationResponse.data() + oldSize, op.byteCount, false);
-
-            } else if (op.hasWrite) {
-                std::cout << "Got Dolphin Write Request" << std::endl;
-                operationSuccessful = DolphinComm::DolphinAccessor::writeToRAM(
-                    Common::dolphinAddrToOffset(effectiveAddress,
-                                                DolphinComm::DolphinAccessor::isARAMAccessible()),
-                    reinterpret_cast<const char*>(op.writeBytes.data()), op.byteCount, false);
-            }
-
-            if (operationSuccessful) {
-                successBytes[i / 8] |= (1 << (i % 8));
-            }
+        if (op.hasRead && memoryOperationResponse.size() + op.byteCount > MAX_OUTPUT_BYTES) {
+            break;
         }
 
-        std::memcpy(memoryOperationResponse.data(), successBytes.data(), successBytesCount);
+        if (op.addressIndex >= bulkMemoryOperation.addresses.size()) {
+            break;
+        }
+
+        bool operationSuccessful = false;
+        const uint32_t baseAddress = bulkMemoryOperation.addresses.at(op.addressIndex);
+        uint32_t effectiveAddress = baseAddress;
+        bool addressValid = true;
+        if (op.hasOffset) {
+            uint32_t pointer = 0;
+            addressValid = isValidConsoleRange(baseAddress, sizeof(pointer)) &&
+                           DolphinComm::DolphinAccessor::readFromRAM(
+                               Common::dolphinAddrToOffset(baseAddress,
+                                                           DolphinComm::DolphinAccessor::isARAMAccessible()),
+                               reinterpret_cast<char*>(&pointer), sizeof(pointer), true);
+            effectiveAddress = pointer + op.offset;
+        }
+        addressValid = addressValid && isValidConsoleRange(effectiveAddress, op.byteCount);
+
+        std::cout << "Using Address " << std::hex << effectiveAddress << std::endl;
+
+
+        if (op.hasRead) {
+            std::cout << "Got Dolphin Read Request" << std::endl;
+            const size_t oldSize = memoryOperationResponse.size();
+            memoryOperationResponse.resize(oldSize + op.byteCount);
+            operationSuccessful = addressValid && DolphinComm::DolphinAccessor::readFromRAM(
+                Common::dolphinAddrToOffset(effectiveAddress,
+                                            DolphinComm::DolphinAccessor::isARAMAccessible()),
+                memoryOperationResponse.data() + oldSize, op.byteCount, false);
+
+        } else if (op.hasWrite) {
+            std::cout << "Got Dolphin Write Request" << std::endl;
+            operationSuccessful = addressValid && DolphinComm::DolphinAccessor::writeToRAM(
+                Common::dolphinAddrToOffset(effectiveAddress,
+                                            DolphinComm::DolphinAccessor::isARAMAccessible()),
+                reinterpret_cast<const char*>(op.writeBytes.data()), op.byteCount, false);
+        }
+
+        if (operationSuccessful) {
+            successBytes[i / 8] |= (1 << (i % 8));
+        }
     }
 
-    currentDolphinStatus = DolphinComm::DolphinAccessor::getStatus();
-    //If Dolphin isn't hooked into the daemon, close the connection
-    if (currentDolphinStatus != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
+    std::memcpy(memoryOperationResponse.data(), successBytes.data(), successBytesCount);
+
+    writeOperationResponse(std::move(memoryOperationResponse));
+}
+
+bool Session::isValidConsoleRange(const uint32_t start, const size_t size) {
+    if (!DolphinComm::DolphinAccessor::isValidConsoleAddress(start)) {
+        return false;
+    }
+    // Console memory regions are at least 16 MB apart, so a range shorter than that with both ends valid is
+    // entirely inside one region. Callers pass at most a uint16_t size
+    return size == 0 || DolphinComm::DolphinAccessor::isValidConsoleAddress(start + size - 1);
+}
+
+void Session::processReadArrayOperation(const ReadArrayOperation& readArrayOperation) {
+    // Converting to size_t since that's what the consumers expect and prevents integer promotion
+    const size_t size = readArrayOperation.size;
+    // One status byte followed by count reads of size bytes each
+    const size_t responseSize = 1 + readArrayOperation.count * size;
+
+    // A failure writes exactly '0'
+    const auto writeFailureResponse = [this] { writeOperationResponse(std::vector<char>{0}); };
+
+    if (responseSize > MAX_OUTPUT_BYTES) {
+        writeFailureResponse();
         return;
     }
 
-    writeMemoryOperationResponse(memoryOperationResponse.data(), memoryOperationResponse.size());
+    // A success writes '1' followed by the results
+    std::vector<char> readArrayOperationResponse(responseSize);
+    readArrayOperationResponse[0] = 1;
+
+    uint32_t effectiveAddress = readArrayOperation.address;
+    char* writePosition = readArrayOperationResponse.data() + 1;
+    for (int i = 0; i < readArrayOperation.count; i++) {
+        const bool readSuccessful = isValidConsoleRange(effectiveAddress, size) &&
+            DolphinComm::DolphinAccessor::readFromRAM(
+            Common::dolphinAddrToOffset(effectiveAddress,
+                                        DolphinComm::DolphinAccessor::isARAMAccessible()),
+            writePosition, size, false);
+
+        if (!readSuccessful) {
+            writeFailureResponse();
+            return;
+        }
+
+        effectiveAddress += readArrayOperation.stride;
+        writePosition += size;
+    }
+
+    writeOperationResponse(std::move(readArrayOperationResponse));
 }
 
-
 std::optional<RequestPacket> Session::parseRequestPacket(const char* data, std::size_t length) {
-    if (length < 4) {
+    if (length < 2) {
         return std::nullopt;
     }
 
@@ -136,27 +193,72 @@ std::optional<RequestPacket> Session::parseRequestPacket(const char* data, std::
     std::size_t offset = 0;
 
     packet.type = static_cast<RequestPacket::RequestType>(data[offset++]);
-    packet.operationsCount = data[offset++];
-    packet.absolute_addresses_count = data[offset++];
     packet.keep_alive = data[offset++];
 
-    const std::size_t addressBytes = packet.absolute_addresses_count * sizeof(uint32_t);
-    if (4 + addressBytes > length) {
+    if (packet.type == RequestPacket::RequestType::ApiInfo) {
+        return packet;
+    }
+
+    const std::size_t dataBytes = length - offset;
+    std::memcpy(packet.data, data + offset, std::min(dataBytes, static_cast<std::size_t>(REQUEST_PACKET_BODY_MAX_SIZE)));
+
+    return packet;
+}
+
+std::optional<BulkMemoryOperation> Session::parseBulkMemoryOperation(const uint8_t *data, size_t length) {
+    BulkMemoryOperation bulkMemoryOperation{};
+    std::size_t offset = 0;
+
+    bulkMemoryOperation.operationsCount = data[offset++];
+    bulkMemoryOperation.absolute_addresses_count = data[offset++];
+
+    const std::size_t addressBytes = bulkMemoryOperation.absolute_addresses_count * sizeof(uint32_t);
+    if (2 + addressBytes > length) {
         return std::nullopt;
     }
 
-    packet.addresses.resize(packet.absolute_addresses_count);
-    for (uint8_t i = 0; i < packet.absolute_addresses_count; i++) {
+    bulkMemoryOperation.addresses.resize(bulkMemoryOperation.absolute_addresses_count);
+    for (uint8_t i = 0; i < bulkMemoryOperation.absolute_addresses_count; i++) {
         uint32_t address;
         std::memcpy(&address, data + offset, sizeof(uint32_t));
-        packet.addresses[i] = boost::endian::big_to_native(address);
+        bulkMemoryOperation.addresses[i] = boost::endian::big_to_native(address);
         offset += sizeof(uint32_t);
     }
 
     const std::size_t dataBytes = length - offset;
-    std::memcpy(packet.data, data + offset, std::min(dataBytes, static_cast<std::size_t>(MAX_INPUT_BYTES)));
+    std::memcpy(bulkMemoryOperation.data, data + offset, std::min(dataBytes, static_cast<std::size_t>(MAX_INPUT_BYTES)));
 
-    return packet;
+    return bulkMemoryOperation;
+}
+
+std::optional<ReadArrayOperation> Session::parseReadArrayOperation(const uint8_t *data, size_t length) {
+    if (length < sizeof(uint32_t) + 3 * sizeof(uint16_t))
+        return std::nullopt;
+
+    ReadArrayOperation readArrayOperation{};
+    std::size_t offset = 0;
+
+    uint32_t address;
+    std::memcpy(&address, data + offset, sizeof(uint32_t));
+    offset += sizeof(uint32_t);
+    readArrayOperation.address = boost::endian::big_to_native(address);
+
+    uint16_t count;
+    std::memcpy(&count, data + offset, sizeof(uint16_t));
+    offset += sizeof(uint16_t);
+    readArrayOperation.count = boost::endian::big_to_native(count);
+
+    uint16_t size;
+    std::memcpy(&size, data + offset, sizeof(uint16_t));
+    offset += sizeof(uint16_t);
+    readArrayOperation.size = boost::endian::big_to_native(size);
+
+    uint16_t stride;
+    std::memcpy(&stride, data + offset, sizeof(uint16_t));
+    offset += sizeof(uint16_t);
+    readArrayOperation.stride = boost::endian::big_to_native(stride);
+
+    return readArrayOperation;
 }
 
 std::optional<MemoryOperation> Session::parseMemoryOperation(const uint8_t* data, std::size_t available) {
@@ -209,30 +311,20 @@ std::optional<MemoryOperation> Session::parseMemoryOperation(const uint8_t* data
 }
 
 void Session::writeAPIInfoResponse() {
-    constexpr uint32_t apiVersion = boost::endian::native_to_big(API_VERSION);
-    constexpr uint32_t maxInput = boost::endian::native_to_big(MAX_INPUT_BYTES);
-    constexpr uint32_t maxOutput = boost::endian::native_to_big(MAX_OUTPUT_BYTES);
-    constexpr uint32_t maxAddresses = boost::endian::native_to_big(MAX_ABSOLUTE_ADDRESSES);
-
-    auto writeBuffer = std::make_shared<std::array<char, 4 * sizeof(uint32_t)>>();
-    std::memcpy(writeBuffer.get()->data() + 0 * sizeof(uint32_t), &apiVersion, sizeof(uint32_t));
-    std::memcpy(writeBuffer.get()->data() + 1 * sizeof(uint32_t), &maxInput, sizeof(uint32_t));
-    std::memcpy(writeBuffer.get()->data() + 2 * sizeof(uint32_t), &maxOutput, sizeof(uint32_t));
-    std::memcpy(writeBuffer.get()->data() + 3 * sizeof(uint32_t), &maxAddresses, sizeof(uint32_t));
-
-
-    DolphinComm::DolphinAccessor::DolphinStatus dolphinStatus =
-    DolphinComm::DolphinAccessor::getStatus();
-    if (dolphinStatus != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
-        //If Dolphin isn't hooked into the daemon, close the connection
-        return;
-    }
+    static constexpr std::array apiInfo = {
+        boost::endian::native_to_big(API_VERSION),
+        boost::endian::native_to_big(MAX_INPUT_BYTES),
+        boost::endian::native_to_big(MAX_OUTPUT_BYTES),
+        boost::endian::native_to_big(MAX_ABSOLUTE_ADDRESSES),
+        boost::endian::native_to_big(DMED_MAJOR_VERSION),
+        boost::endian::native_to_big(DMED_MINOR_VERSION),
+    };
 
     // Create self as a shared point to ensure that the session doesn't go out of scope before the buffer has been
     // processed
     auto self{shared_from_this()};
-    boost::asio::async_write(socket_, boost::asio::buffer(*writeBuffer, sizeof(*writeBuffer)),
-                             [this, writeBuffer, self](boost::system::error_code ec, std::size_t length) {
+    boost::asio::async_write(socket_, boost::asio::buffer(apiInfo),
+                             [this, self](boost::system::error_code ec, std::size_t) {
                                  std::cout << "Writing Data " << ec.message() << std::endl;
                                  if (!ec) {
                                      readRequest();
@@ -240,19 +332,18 @@ void Session::writeAPIInfoResponse() {
                              });
 }
 
-void Session::writeMemoryOperationResponse(const char* output, size_t length) {
+void Session::writeOperationResponse(std::vector<char> response) {
     // Create self as a shared point to ensure that the session doesn't go out of scope before the buffer has been
     // processed
     auto self{shared_from_this()};
 
-    auto writeBuffer = std::make_shared<std::array<char, MAX_OUTPUT_BYTES>>();
-    //Cap the output size so it never exceeds the MAX_OUTPUT_BYTES
-    std::memcpy(writeBuffer->data(), output, std::min(length, static_cast<size_t>(MAX_OUTPUT_BYTES)));
+    // The buffer has to outlive async_write, so the handler keeps the shared_ptr alive
+    auto writeBuffer = std::make_shared<std::vector<char>>(std::move(response));
     boost::asio::async_write(
-        socket_, boost::asio::buffer(*writeBuffer, sizeof(*writeBuffer)),
+        socket_, boost::asio::buffer(*writeBuffer),
         [this, writeBuffer, self](boost::system::error_code ec, std::size_t bytesWritten) {
             std::cout << "Writing Data " << ec.message() << std::endl;
-            // Only listen for more if there was no error and dolphin is hooked
+            // Only listen for more if there was no error
             if (!ec) {
                 readRequest();
             }
