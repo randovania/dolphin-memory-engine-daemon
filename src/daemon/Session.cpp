@@ -4,10 +4,10 @@
 #include <boost/endian/conversion.hpp>
 #include <array>
 #include <cstring>
-#include <iostream>
 #include <vector>
 
 #include "DolphinProcess/DolphinAccessor.h"
+#include "Log.h"
 
 using boost::asio::ip::tcp;
 
@@ -60,7 +60,7 @@ void Session::readRequest() {
                     break;
             }
         } else {
-            std::cout << "Error encountered " << error << std::endl;
+            Log::debug("Error encountered ", error);
         }
     });
 }
@@ -90,11 +90,11 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
         }
         addressValid = addressValid && isValidConsoleRange(effectiveAddress, op.byteCount);
 
-        std::cout << "Using Address " << std::hex << effectiveAddress << std::endl;
+        Log::debug("Using Address ", std::hex, effectiveAddress);
 
 
         if (op.hasRead) {
-            std::cout << "Got Dolphin Read Request" << std::endl;
+            Log::debug("Got Dolphin Read Request");
             const size_t oldSize = memoryOperationResponse.size();
             memoryOperationResponse.resize(oldSize + op.byteCount);
             operationSuccessful = addressValid && DolphinComm::DolphinAccessor::readFromRAM(
@@ -103,7 +103,7 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
                 memoryOperationResponse.data() + oldSize, op.byteCount, false);
 
         } else if (op.hasWrite) {
-            std::cout << "Got Dolphin Write Request" << std::endl;
+            Log::debug("Got Dolphin Write Request");
             operationSuccessful = addressValid && DolphinComm::DolphinAccessor::writeToRAM(
                 Common::dolphinAddrToOffset(effectiveAddress,
                                             DolphinComm::DolphinAccessor::isARAMAccessible()),
@@ -300,7 +300,7 @@ void Session::writeAPIInfoResponse() {
     auto self{shared_from_this()};
     boost::asio::async_write(socket_, boost::asio::buffer(apiInfo),
                              [this, self](boost::system::error_code ec, std::size_t) {
-                                 std::cout << "Writing Data " << ec.message() << std::endl;
+                                 Log::debug("Writing Data ", ec.message());
                                  if (!ec) {
                                      readRequest();
                                  }
@@ -317,7 +317,7 @@ void Session::writeOperationResponse(std::vector<char> response) {
     boost::asio::async_write(
         socket_, boost::asio::buffer(*writeBuffer),
         [this, writeBuffer, self](boost::system::error_code ec, std::size_t bytesWritten) {
-            std::cout << "Writing Data " << ec.message() << std::endl;
+            Log::debug("Writing Data ", ec.message());
             // Only listen for more if there was no error
             if (!ec) {
                 readRequest();

@@ -1,8 +1,9 @@
 #include "Daemon.h"
 
 #include <algorithm>
-#include <iostream>
 #include <sys/capability.h>
+
+#include "Log.h"
 
 using boost::asio::ip::tcp;
 
@@ -16,7 +17,7 @@ void Daemon::start() {
     cap_free(caps);
 
     if (value != CAP_SET) {
-        std::cerr << "This program requires CAP_SYS_PTRACE" << std::endl;
+        Log::error("This program requires CAP_SYS_PTRACE");
         return;
     }
 
@@ -26,7 +27,7 @@ void Daemon::start() {
     acceptor_.bind(endpoint);
     acceptor_.listen();
 
-    std::cout << "Listening on TCP 127.0.0.1:" << DAEMON_PORT << std::endl;
+    Log::info("Listening on TCP 127.0.0.1:", DAEMON_PORT);
 
     acceptSignals();
     acceptData();
@@ -42,8 +43,11 @@ void Daemon::acceptData() {
             sessions_.push_back(session);
             session->startSession();
             acceptData();
+        } else if (error == boost::asio::error::operation_aborted) {
+            // The acceptor was closed on shutdown
+            Log::info("Stopped accepting connections");
         } else {
-            std::cout << "\nStopping requeuing " << std::endl;
+            Log::error("Stopped accepting connections: ", error.message());
         }
     });
 }
@@ -52,7 +56,7 @@ void Daemon::acceptSignals() {
     signals_.async_wait(
         [this](const boost::system::error_code error, int signal_number) {
             if (!error) {
-                std::cout << "\nReceived signal: " << signal_number << std::endl;
+                Log::info("Received signal ", signal_number, ", shutting down");
                 acceptor_.close();
                 for (auto& weakSession : sessions_) {
                     if (const auto session = weakSession.lock()) {

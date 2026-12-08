@@ -87,6 +87,23 @@ systemctl status dolphin-memory-engine-daemon
 journalctl -u dolphin-memory-engine-daemon
 ```
 
+### Debug output
+
+Pass `--debug` to log every request the daemon handles. To turn it on for the service, run
+`sudo systemctl edit dolphin-memory-engine-daemon` and add:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/dolphin_memory_engine_daemon --debug
+```
+
+Use the binary path from the existing `ExecStart` line (`systemctl cat dolphin-memory-engine-daemon` shows it). The
+`.tar.gz` install puts it under `/opt/dolphin-memory-engine-daemon`. Then run
+`sudo systemctl restart dolphin-memory-engine-daemon` and follow the output with
+`journalctl -u dolphin-memory-engine-daemon -f`. To turn debug output off again, remove the override with
+`sudo systemctl revert dolphin-memory-engine-daemon` and restart the service.
+
 ## Building from Source
 
 ### Dependencies
