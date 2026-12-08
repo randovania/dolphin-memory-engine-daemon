@@ -83,8 +83,10 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
         const MemoryOperation& op = *parsed;
         byteOffset += op.encodedSize;
 
+        // A response that would exceed MAX_OUTPUT_BYTES sends an empty response instead
         if (op.hasRead && memoryOperationResponse.size() + op.byteCount > MAX_OUTPUT_BYTES) {
-            break;
+            writeOperationResponse(std::vector<char>{});
+            return;
         }
 
         if (op.addressIndex >= bulkMemoryOperation.addresses.size()) {
