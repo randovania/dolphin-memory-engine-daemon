@@ -6,7 +6,7 @@
 #include <string_view>
 
 // Each function writes one line built from its arguments, prefixed with its level, e.g.
-// Log::info("Listening on port ", port) writes "[info] Listening on port 43673".
+// Log::info("Listening on port ", port) writes "[INFO] Listening on port 43673".
 // Errors go to stderr, info and debug to stdout. Debug lines are written only when debugEnabled is set
 namespace Log {
     // Set by the --debug command-line flag
@@ -23,18 +23,18 @@ namespace Log {
 
     template <typename... Args>
     void error(const Args&... args) {
-        write(std::cerr, "error", args...);
+        write(std::cerr, "ERROR", args...);
     }
 
     template <typename... Args>
     void info(const Args&... args) {
-        write(std::cout, "info", args...);
+        write(std::cout, "INFO", args...);
     }
 
     template <typename... Args>
     void debug(const Args&... args) {
         if (debugEnabled) {
-            write(std::cout, "debug", args...);
+            write(std::cout, "DEBUG", args...);
         }
     }
 }

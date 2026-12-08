@@ -2,6 +2,7 @@
 #define DOLPHIN_MEMORY_ENGINE_DAEMON_SESSION_H
 
 #include <boost/asio/ip/tcp.hpp>
+#include <chrono>
 #include <optional>
 #include <vector>
 #include <algorithm>
@@ -88,6 +89,8 @@ private:
     void writeOperationResponse(std::vector<char> response);
 
     boost::asio::ip::tcp::socket socket_;
+    // When the request being handled arrived, for the debug log
+    std::chrono::steady_clock::time_point requestStart_;
 };
 
 

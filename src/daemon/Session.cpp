@@ -8,6 +8,7 @@
 
 #include "DolphinProcess/DolphinAccessor.h"
 #include "Log.h"
+#include "LogFormat.h"
 
 using boost::asio::ip::tcp;
 
@@ -26,41 +27,60 @@ void Session::readRequest() {
                                                                   const boost::system::error_code& error,
                                                                   std::size_t length) {
         if (!error) {
+            requestStart_ = std::chrono::steady_clock::now();
+
             DolphinComm::DolphinAccessor::hook();
             // Every request needs Dolphin hooked; returning without calling readRequest() again closes the connection
             if (DolphinComm::DolphinAccessor::getStatus() != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
+                Log::debug("Dolphin is not hooked, closing connection");
                 return;
             }
 
             const auto requestPacket = parseRequestPacket(readBuffer->data(), length);
 
-            if (!requestPacket) return;
+            if (!requestPacket) {
+                Log::debug("Request is too short, closing connection");
+                return;
+            }
 
             switch (requestPacket->type) {
                 case RequestPacket::RequestType::ApiInfo:
+                    Log::debug("Received API details request");
                     writeAPIInfoResponse();
                     break;
                 case RequestPacket::RequestType::MemoryOperations: {
+                    // Input bytes counts the same bytes as Randovania's RequestBatch.input_bytes
+                    Log::debug("Received memory operations request (Input bytes: ", length - 2, ")");
                     const auto bulkMemoryOperation = parseBulkMemoryOperation(requestPacket->data, length - 2);
 
-                    if (!bulkMemoryOperation) return;
+                    if (!bulkMemoryOperation) {
+                        Log::debug("Memory operations request is too short for its addresses, closing connection");
+                        return;
+                    }
 
                     processMemoryOperations(*bulkMemoryOperation);
                     break;
                 }
                 case RequestPacket::RequestType::ReadArrayOperation: {
+                    Log::debug("Received read array request (Input bytes: ", length - 2, ")");
                     const auto readArrayOperation = parseReadArrayOperation(requestPacket->data, length - 2);
 
-                    if (!readArrayOperation) return;
+                    if (!readArrayOperation) {
+                        Log::debug("Read array request is too short, closing connection");
+                        return;
+                    }
 
                     processReadArrayOperation(*readArrayOperation);
                     break;
                 }
                 default:
+                    Log::debug("Unknown request type ", static_cast<int>(requestPacket->type), ", closing connection");
                     break;
             }
+        } else if (error == boost::asio::error::eof) {
+            Log::info("Client disconnected");
         } else {
-            Log::debug("Error encountered ", error);
+            Log::info("Connection closed: ", error.message());
         }
     });
 }
@@ -90,11 +110,7 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
         }
         addressValid = addressValid && isValidConsoleRange(effectiveAddress, op.byteCount);
 
-        Log::debug("Using Address ", std::hex, effectiveAddress);
-
-
         if (op.hasRead) {
-            Log::debug("Got Dolphin Read Request");
             const size_t oldSize = memoryOperationResponse.size();
             memoryOperationResponse.resize(oldSize + op.byteCount);
             operationSuccessful = addressValid && DolphinComm::DolphinAccessor::readFromRAM(
@@ -103,7 +119,6 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
                 memoryOperationResponse.data() + oldSize, op.byteCount, false);
 
         } else if (op.hasWrite) {
-            Log::debug("Got Dolphin Write Request");
             operationSuccessful = addressValid && DolphinComm::DolphinAccessor::writeToRAM(
                 Common::dolphinAddrToOffset(effectiveAddress,
                                             DolphinComm::DolphinAccessor::isARAMAccessible()),
@@ -113,6 +128,9 @@ void Session::processMemoryOperations(const BulkMemoryOperation& bulkMemoryOpera
         if (operationSuccessful) {
             successBytes[i / 8] |= (1 << (i % 8));
         }
+
+        Log::debug("  Operation ", i, ": ",
+                   Log::OperationSummary{op, baseAddress, effectiveAddress, operationSuccessful});
 
         // flags byte
         byteOffset += 1;
@@ -147,7 +165,10 @@ void Session::processReadArrayOperation(const ReadArrayOperation& readArrayOpera
     // A failure writes exactly '0'
     const auto writeFailureResponse = [this] { writeOperationResponse(std::vector<char>{0}); };
 
+    Log::debug("  ", Log::ReadArraySummary{readArrayOperation});
+
     if (responseSize > MAX_OUTPUT_BYTES) {
+        Log::debug("  Response of ", responseSize, " bytes is over the ", MAX_OUTPUT_BYTES, " byte limit - failed");
         writeFailureResponse();
         return;
     }
@@ -166,6 +187,7 @@ void Session::processReadArrayOperation(const ReadArrayOperation& readArrayOpera
             writePosition, size, false);
 
         if (!readSuccessful) {
+            Log::debug("  Item ", i, " at ", Log::Address{effectiveAddress}, " - failed");
             writeFailureResponse();
             return;
         }
@@ -300,9 +322,16 @@ void Session::writeAPIInfoResponse() {
     auto self{shared_from_this()};
     boost::asio::async_write(socket_, boost::asio::buffer(apiInfo),
                              [this, self](boost::system::error_code ec, std::size_t) {
-                                 Log::debug("Writing Data ", ec.message());
                                  if (!ec) {
+                                     Log::debug("Replied with API level ", API_VERSION,
+                                                ", max input ", MAX_INPUT_BYTES,
+                                                ", max output ", MAX_OUTPUT_BYTES,
+                                                ", max addresses ", MAX_ABSOLUTE_ADDRESSES,
+                                                ", daemon version ", DMED_MAJOR_VERSION, ".", DMED_MINOR_VERSION);
+                                     Log::info("Client connected");
                                      readRequest();
+                                 } else {
+                                     Log::info("Unable to send API details, closing connection: ", ec.message());
                                  }
                              });
 }
@@ -317,10 +346,15 @@ void Session::writeOperationResponse(std::vector<char> response) {
     boost::asio::async_write(
         socket_, boost::asio::buffer(*writeBuffer),
         [this, writeBuffer, self](boost::system::error_code ec, std::size_t bytesWritten) {
-            Log::debug("Writing Data ", ec.message());
             // Only listen for more if there was no error
             if (!ec) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - requestStart_);
+                // Output bytes counts the same bytes as Randovania's RequestBatch.output_bytes
+                Log::debug("Sent response (Output bytes: ", bytesWritten, "), request took ", elapsed.count(), " us");
                 readRequest();
+            } else {
+                Log::info("Unable to send response, closing connection: ", ec.message());
             }
         });
 }

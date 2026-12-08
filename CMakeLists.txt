@@ -12,6 +12,8 @@ add_executable(dolphin_memory_engine_daemon
         src/daemon/Daemon.cpp
         src/daemon/Daemon.h
         src/daemon/Log.h
+        src/daemon/LogFormat.cpp
+        src/daemon/LogFormat.h
         src/daemon/Session.cpp
         src/daemon/Session.h
 )
