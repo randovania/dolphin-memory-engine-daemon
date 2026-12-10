@@ -38,7 +38,13 @@ void Daemon::acceptData() {
     acceptor_.async_accept([this](const boost::system::error_code &error, tcp::socket socket) {
         if (!error) {
             boost::system::error_code endpointError;
-            Log::info("Connection open from ", socket.remote_endpoint(endpointError));
+            const auto remoteEndpoint = socket.remote_endpoint(endpointError);
+            if (endpointError) {
+                // Usually the client already disconnected, which the session reports on its first read
+                Log::info("Connection open from an unknown address: ", endpointError.message());
+            } else {
+                Log::info("Connection open from ", remoteEndpoint);
+            }
             std::erase_if(sessions_,
                           [](const std::weak_ptr<Session>& s) { return s.expired(); });
             const auto session = std::make_shared<Session>(std::move(socket));
@@ -58,7 +64,7 @@ void Daemon::acceptSignals() {
     signals_.async_wait(
         [this](const boost::system::error_code error, int signal_number) {
             if (!error) {
-                Log::info("Received signal ", signal_number, ", shutting down");
+                Log::info("Received signal ", signal_number, " - shutting down");
                 acceptor_.close();
                 for (auto& weakSession : sessions_) {
                     if (const auto session = weakSession.lock()) {

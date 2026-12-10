@@ -41,18 +41,6 @@ namespace Log {
         if (op.hasOffset) {
             out << " (resolved to " << Address{summary.effectiveAddress} << ")";
         }
-        // Checked in this order so the most direct cause is reported
-        if (!summary.successful) {
-            out << " - failed: ";
-            if (!op.hasRead && !op.hasWrite) {
-                out << "no read or write requested";
-            } else if (!summary.addressValid) {
-                out << "invalid address";
-            } else {
-                // A request with both flags only reads
-                out << "Dolphin " << (op.hasRead ? "read" : "write") << " failed";
-            }
-        }
         return out;
     }
 
@@ -60,5 +48,26 @@ namespace Log {
         const ReadArrayOperation& op = summary.op;
         return out << "At " << Address{op.address} << ", read " << op.count << " x " << op.size
                    << " bytes with a stride of " << op.stride;
+    }
+
+    std::ostream& operator<<(std::ostream& out, const AccessFailureReason reason) {
+        switch (reason.value) {
+            case MemoryAccessFailure::InvalidAddress:
+                return out << "invalid address";
+            case MemoryAccessFailure::DolphinReadFailed:
+                return out << "Dolphin read failed";
+            case MemoryAccessFailure::DolphinWriteFailed:
+                return out << "Dolphin write failed";
+        }
+        return out;
+    }
+
+    std::ostream& operator<<(std::ostream& out, const FailedOperations& failed) {
+        const char* separator = "";
+        for (const FailedOperation& operation : failed.operations) {
+            out << separator << operation.index << " (" << AccessFailureReason{operation.reason} << ")";
+            separator = ", ";
+        }
+        return out;
     }
 }

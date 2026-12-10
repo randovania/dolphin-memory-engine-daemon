@@ -65,6 +65,14 @@ struct ReadArrayOperation {
     uint16_t stride;
 };
 
+// Why a read or write of console memory failed
+enum class MemoryAccessFailure {
+    // The address, or for a pointer the pointer itself, can't be used
+    InvalidAddress,
+    DolphinReadFailed,
+    DolphinWriteFailed,
+};
+
 class Session : public std::enable_shared_from_this<Session> {
 public:
     Session(boost::asio::ip::tcp::socket sock);
@@ -84,6 +92,9 @@ private:
 
     static std::optional<MemoryOperation> parseMemoryOperation(const uint8_t* data, std::size_t available);
     static bool isValidConsoleRange(uint32_t start, size_t size);
+    // Each returns why the access failed, or nothing if it succeeded
+    static std::optional<MemoryAccessFailure> readConsoleMemory(uint32_t address, char* destination, size_t size);
+    static std::optional<MemoryAccessFailure> writeConsoleMemory(uint32_t address, const char* source, size_t size);
 
     void writeAPIInfoResponse();
 
