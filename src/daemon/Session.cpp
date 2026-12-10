@@ -32,14 +32,14 @@ void Session::readRequest() {
             DolphinComm::DolphinAccessor::hook();
             // Every request needs Dolphin hooked; returning without calling readRequest() again closes the connection
             if (DolphinComm::DolphinAccessor::getStatus() != DolphinComm::DolphinAccessor::DolphinStatus::hooked) {
-                Log::debug("Dolphin is not hooked, closing connection");
+                Log::warning("Dolphin is not hooked, closing connection");
                 return;
             }
 
             const auto requestPacket = parseRequestPacket(readBuffer->data(), length);
 
             if (!requestPacket) {
-                Log::debug("Request is too short, closing connection");
+                Log::warning("Request is too short, closing connection");
                 return;
             }
 
@@ -54,7 +54,7 @@ void Session::readRequest() {
                     const auto bulkMemoryOperation = parseBulkMemoryOperation(requestPacket->data, length - 2);
 
                     if (!bulkMemoryOperation) {
-                        Log::debug("Memory operations request is too short for its addresses, closing connection");
+                        Log::warning("Memory operations request is too short for its addresses, closing connection");
                         return;
                     }
 
@@ -66,7 +66,7 @@ void Session::readRequest() {
                     const auto readArrayOperation = parseReadArrayOperation(requestPacket->data, length - 2);
 
                     if (!readArrayOperation) {
-                        Log::debug("Read array request is too short, closing connection");
+                        Log::warning("Read array request is too short, closing connection");
                         return;
                     }
 
@@ -74,13 +74,16 @@ void Session::readRequest() {
                     break;
                 }
                 default:
-                    Log::debug("Unknown request type ", static_cast<int>(requestPacket->type), ", closing connection");
+                    Log::warning("Unknown request type ", static_cast<int>(requestPacket->type), ", closing connection");
                     break;
             }
         } else if (error == boost::asio::error::eof) {
             Log::info("Client disconnected");
-        } else {
+        } else if (error == boost::asio::error::operation_aborted) {
+            // The socket was closed on shutdown
             Log::info("Connection closed: ", error.message());
+        } else {
+            Log::warning("Connection closed: ", error.message());
         }
     });
 }
@@ -168,7 +171,7 @@ void Session::processReadArrayOperation(const ReadArrayOperation& readArrayOpera
     Log::debug("  ", Log::ReadArraySummary{readArrayOperation});
 
     if (responseSize > MAX_OUTPUT_BYTES) {
-        Log::debug("  Response of ", responseSize, " bytes is over the ", MAX_OUTPUT_BYTES, " byte limit - failed");
+        Log::warning("  Response of ", responseSize, " bytes is over the ", MAX_OUTPUT_BYTES, " byte limit - failed");
         writeFailureResponse();
         return;
     }
@@ -331,7 +334,7 @@ void Session::writeAPIInfoResponse() {
                                      Log::info("Client connected");
                                      readRequest();
                                  } else {
-                                     Log::info("Unable to send API details, closing connection: ", ec.message());
+                                     Log::warning("Unable to send API details, closing connection: ", ec.message());
                                  }
                              });
 }
@@ -354,7 +357,7 @@ void Session::writeOperationResponse(std::vector<char> response) {
                 Log::debug("Sent response (Output bytes: ", bytesWritten, "), request took ", elapsed.count(), " us");
                 readRequest();
             } else {
-                Log::info("Unable to send response, closing connection: ", ec.message());
+                Log::warning("Unable to send response, closing connection: ", ec.message());
             }
         });
 }

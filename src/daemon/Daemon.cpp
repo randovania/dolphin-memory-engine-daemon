@@ -38,7 +38,7 @@ void Daemon::acceptData() {
     acceptor_.async_accept([this](const boost::system::error_code &error, tcp::socket socket) {
         if (!error) {
             boost::system::error_code endpointError;
-            Log::debug("Connection open from ", socket.remote_endpoint(endpointError));
+            Log::info("Connection open from ", socket.remote_endpoint(endpointError));
             std::erase_if(sessions_,
                           [](const std::weak_ptr<Session>& s) { return s.expired(); });
             const auto session = std::make_shared<Session>(std::move(socket));

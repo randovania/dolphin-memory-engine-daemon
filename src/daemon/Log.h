@@ -7,7 +7,7 @@
 
 // Each function writes one line built from its arguments, prefixed with its level, e.g.
 // Log::info("Listening on port ", port) writes "[INFO] Listening on port 43673".
-// Errors go to stderr, info and debug to stdout. Debug lines are written only when debugEnabled is set
+// Errors and warnings go to stderr, info and debug to stdout. Debug lines are written only when debugEnabled is set
 namespace Log {
     // Set by the --debug command-line flag
     inline bool debugEnabled = false;
@@ -24,6 +24,11 @@ namespace Log {
     template <typename... Args>
     void error(const Args&... args) {
         write(std::cerr, "ERROR", args...);
+    }
+
+    template <typename... Args>
+    void warning(const Args&... args) {
+        write(std::cerr, "WARNING", args...);
     }
 
     template <typename... Args>
