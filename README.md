@@ -94,7 +94,6 @@ Pass `--debug` to log every request the daemon handles. To turn it on for the se
 
 ```ini
 [Service]
-ExecStart=
 ExecStart=/usr/bin/dolphin_memory_engine_daemon --debug
 ```
 
